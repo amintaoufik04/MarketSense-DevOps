@@ -1,0 +1,6 @@
+resource_group_name  = "marketsense-tfstate-rg"
+storage_account_name = "<unique-lowercase-storage-account>"
+container_name       = "tfstate"
+key                  = "marketsense/terraform.tfstate"
+use_azuread_auth     = true
+use_cli              = true

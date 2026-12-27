@@ -3,15 +3,15 @@ services:
     image: postgres:16-alpine
     restart: unless-stopped
     environment:
-      POSTGRES_DB: marketsense
-      POSTGRES_USER: marketsense
+      POSTGRES_DB: marketsense_devops
+      POSTGRES_USER: marketsense_devops
       POSTGRES_PASSWORD: marketsense_dev
     ports:
-      - "5433:5432"
+      - "5434:5432"
     volumes:
-      - postgres_data:/var/lib/postgresql/data
+      - postgres_devops_data:/var/lib/postgresql/data
     healthcheck:
-      test: ["CMD-SHELL", "pg_isready -U marketsense -d marketsense"]
+      test: ["CMD-SHELL", "pg_isready -U marketsense_devops -d marketsense_devops"]
       interval: 5s
       timeout: 5s
       retries: 10
@@ -24,7 +24,7 @@ services:
     environment:
       PORT: 3000
       WEB_ORIGIN: http://localhost:5173
-      DATABASE_URL: postgres://marketsense:marketsense_dev@postgres:5432/marketsense
+      DATABASE_URL: postgres://marketsense_devops:marketsense_dev@postgres:5432/marketsense_devops
       AI_SERVICE_URL: http://ai:8000
       AI_INTERNAL_TOKEN: ${AI_INTERNAL_TOKEN:-}
       GEMINI_MODEL: ${GEMINI_MODEL:-}
@@ -83,17 +83,17 @@ services:
       dockerfile: apps/web/Dockerfile
     restart: unless-stopped
     ports:
-      - "5173:80"
+      - "5173:8080"
     depends_on:
       api:
         condition: service_healthy
       ai:
         condition: service_healthy
     healthcheck:
-      test: ["CMD", "wget", "--quiet", "--tries=1", "--spider", "http://127.0.0.1/"]
+      test: ["CMD", "wget", "--quiet", "--tries=1", "--spider", "http://127.0.0.1:8080/"]
       interval: 10s
       timeout: 5s
       retries: 5
 
 volumes:
-  postgres_data:
+  postgres_devops_data:

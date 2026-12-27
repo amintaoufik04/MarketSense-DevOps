@@ -5,12 +5,12 @@ Plateforme d'analyse fondamentale de XAUUSD, organisée selon l'architecture doc
 ## Démarrage
 
 - Prérequis : Node.js 20+, npm, Python 3.11+ et Docker Desktop.
-- `docker compose up -d --build` construit et démarre l'ensemble de la plateforme.
+- `docker compose up -d --build` construit et démarre l'ensemble de la plateforme : PostgreSQL, API NestJS, service IA FastAPI et interface web.
 - Interface et prototype d'authentification : `http://localhost:5173`.
 - API NestJS : `http://localhost:3000/api/health`.
 - Authentification : `POST /api/auth/register` et `POST /api/auth/login` via le frontend ; les comptes sont stockés dans PostgreSQL avec un mot de passe haché.
 - Service IA FastAPI : `http://localhost:8000/docs`.
-- PostgreSQL : port hôte `5433` (port conteneur `5432`), base `marketsense`, identifiants de développement `marketsense` / `marketsense_dev`.
+- PostgreSQL : port hôte `5434` (port conteneur `5432`), base `marketsense_devops`, identifiants de développement `marketsense_devops` / `marketsense_dev`. Les données persistent dans le volume Docker `postgres_devops_data`.
 - `docker compose ps` vérifie l'état des services ; `docker compose logs -f` suit leurs journaux.
 - `docker compose down` arrête les services sans supprimer les données PostgreSQL.
 
@@ -19,6 +19,8 @@ Les données affichées dans l'interface sont des exemples de démonstration. Au
 ## Structure
 
 `apps/web` contient l'interface React, `apps/api` l'API métier NestJS, `apps/ai` le service Python/FastAPI et `docs/image` les diagrammes de conception fournis.
+
+Le guide de la chaîne DevOps Azure/GitHub est dans [`docs/devops-runbook.md`](docs/devops-runbook.md).
 
 ## Analyse fondamentale
 

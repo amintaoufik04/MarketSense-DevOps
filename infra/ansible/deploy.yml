@@ -1,0 +1,437 @@
+---
+- name: Deploy MarketSense and monitoring to AKS
+  hosts: localhost
+  connection: local
+  gather_facts: false
+  vars:
+    namespace: "marketsense-{{ environment }}"
+    registry: "{{ lookup('env', 'ACR_LOGIN_SERVER') }}"
+    image_repo: "{{ lookup('env', 'IMAGE_REPO') }}"
+    postgres_password: "{{ lookup('env', 'PG_PASSWORD') }}"
+    jwt_secret: "{{ lookup('env', 'JWT_SECRET') }}"
+    ai_internal_token: "{{ lookup('env', 'AI_INTERNAL_TOKEN') }}"
+    gemini_api_key: "{{ lookup('env', 'GEMINI_API_KEY') }}"
+    grafana_admin_password: "{{ lookup('env', 'GRAFANA_ADMIN_PASSWORD') }}"
+    ingress_host: "{{ lookup('env', 'INGRESS_HOST') }}"
+    cert_manager_email: "{{ lookup('env', 'CERT_MANAGER_EMAIL') }}"
+    slack_webhook_url: "{{ lookup('env', 'SLACK_WEBHOOK_URL') }}"
+
+  tasks:
+    - name: Validate required deployment settings
+      ansible.builtin.assert:
+        that:
+          - environment in ['dev', 'test', 'staging', 'prod']
+          - image_tag | length > 0
+          - registry | length > 0
+          - image_repo | length > 0
+          - postgres_password | length > 0
+          - postgres_password is match('^[A-Za-z0-9]{24,}$')
+          - jwt_secret | length > 0
+          - ai_internal_token | length > 0
+          - grafana_admin_password | length > 0
+          - ingress_host | length == 0 or cert_manager_email | length > 0
+        fail_msg: Set the environment, registry, image tag, and environment secrets before deployment.
+
+    - name: Create application namespace
+      kubernetes.core.k8s:
+        state: present
+        definition:
+          apiVersion: v1
+          kind: Namespace
+          metadata:
+            name: "{{ namespace }}"
+            labels:
+              app.kubernetes.io/part-of: marketsense
+              environment: "{{ environment }}"
+
+    - name: Create application secrets
+      kubernetes.core.k8s:
+        state: present
+        namespace: "{{ namespace }}"
+        definition:
+          apiVersion: v1
+          kind: Secret
+          metadata:
+            name: marketsense-secrets
+          type: Opaque
+          stringData:
+            POSTGRES_PASSWORD: "{{ postgres_password }}"
+            DATABASE_URL: "postgres://marketsense_devops:{{ postgres_password }}@postgres:5432/marketsense_devops"
+            JWT_SECRET: "{{ jwt_secret }}"
+            AI_INTERNAL_TOKEN: "{{ ai_internal_token }}"
+            GEMINI_API_KEY: "{{ gemini_api_key }}"
+      no_log: true
+
+    - name: Add ingress-nginx chart repository
+      kubernetes.core.helm_repository:
+        name: ingress-nginx
+        repo_url: https://kubernetes.github.io/ingress-nginx
+
+    - name: Install ingress controller
+      kubernetes.core.helm:
+        name: ingress-nginx
+        chart_ref: ingress-nginx/ingress-nginx
+        chart_version: 4.15.1
+        release_namespace: ingress-nginx
+        create_namespace: true
+        update_repo_cache: true
+        wait: true
+        timeout: 600s
+        values:
+          controller:
+            service:
+              type: LoadBalancer
+
+    - name: Add cert-manager chart repository
+      kubernetes.core.helm_repository:
+        name: jetstack
+        repo_url: https://charts.jetstack.io
+      when: ingress_host | length > 0
+
+    - name: Install cert-manager for HTTPS certificates
+      kubernetes.core.helm:
+        name: cert-manager
+        chart_ref: jetstack/cert-manager
+        chart_version: 1.21.3
+        release_namespace: cert-manager
+        create_namespace: true
+        update_repo_cache: true
+        wait: true
+        timeout: 600s
+        values:
+          crds:
+            enabled: true
+      when: ingress_host | length > 0
+
+    - name: Configure Let's Encrypt production issuer
+      kubernetes.core.k8s:
+        state: present
+        definition:
+          apiVersion: cert-manager.io/v1
+          kind: ClusterIssuer
+          metadata:
+            name: letsencrypt-prod
+          spec:
+            acme:
+              email: "{{ cert_manager_email }}"
+              server: https://acme-v02.api.letsencrypt.org/directory
+              privateKeySecretRef:
+                name: letsencrypt-prod-account
+              solvers:
+                - http01:
+                    ingress:
+                      ingressClassName: nginx
+      when: ingress_host | length > 0
+
+    - name: Add Prometheus chart repository
+      kubernetes.core.helm_repository:
+        name: prometheus-community
+        repo_url: https://prometheus-community.github.io/helm-charts
+
+    - name: Create monitoring namespace
+      kubernetes.core.k8s:
+        state: present
+        definition:
+          apiVersion: v1
+          kind: Namespace
+          metadata:
+            name: monitoring
+
+    - name: Create Grafana administrator secret
+      kubernetes.core.k8s:
+        state: present
+        namespace: monitoring
+        definition:
+          apiVersion: v1
+          kind: Secret
+          metadata:
+            name: grafana-admin
+          type: Opaque
+          stringData:
+            admin-user: admin
+            admin-password: "{{ grafana_admin_password }}"
+      no_log: true
+
+    - name: Configure Alertmanager Slack receiver
+      kubernetes.core.k8s:
+        state: present
+        namespace: monitoring
+        definition:
+          apiVersion: v1
+          kind: Secret
+          metadata:
+            name: marketsense-alertmanager
+          type: Opaque
+          stringData:
+            alertmanager.yaml: |
+              global:
+                resolve_timeout: 5m
+              route:
+                receiver: marketsense-slack
+                group_by: [alertname, namespace]
+                group_wait: 30s
+                group_interval: 5m
+                repeat_interval: 4h
+              receivers:
+                - name: marketsense-slack
+                  slack_configs:
+                    - api_url: "{{ slack_webhook_url }}"
+                      channel: "#marketsense-alerts"
+                      send_resolved: true
+      when: slack_webhook_url | length > 0
+      no_log: true
+
+    - name: Deploy blackbox exporter for HTTP health and latency probes
+      kubernetes.core.k8s:
+        state: present
+        namespace: monitoring
+        definition: "{{ item }}"
+      loop:
+        - apiVersion: apps/v1
+          kind: Deployment
+          metadata: {name: blackbox-exporter}
+          spec:
+            replicas: 1
+            selector:
+              matchLabels: {app: blackbox-exporter}
+            template:
+              metadata:
+                labels: {app: blackbox-exporter}
+              spec:
+                containers:
+                  - name: exporter
+                    image: prom/blackbox-exporter:v0.28.0
+                    args: ["--web.listen-address=:9115"]
+                    ports: [{name: metrics, containerPort: 9115}]
+                    resources:
+                      requests: {cpu: 25m, memory: 32Mi}
+                      limits: {cpu: 200m, memory: 128Mi}
+                    securityContext:
+                      runAsNonRoot: true
+                      runAsUser: 10001
+                      allowPrivilegeEscalation: false
+                      capabilities: {drop: [ALL]}
+        - apiVersion: v1
+          kind: Service
+          metadata: {name: blackbox-exporter}
+          spec:
+            selector: {app: blackbox-exporter}
+            ports: [{name: metrics, port: 9115, targetPort: metrics}]
+
+    - name: Install Prometheus and Grafana
+      kubernetes.core.helm:
+        name: monitoring
+        chart_ref: prometheus-community/kube-prometheus-stack
+        chart_version: 96.11.0
+        release_namespace: monitoring
+        create_namespace: true
+        update_repo_cache: true
+        wait: true
+        timeout: 900s
+        values:
+          grafana:
+            admin:
+              existingSecret: grafana-admin
+              userKey: admin-user
+              passwordKey: admin-password
+            persistence:
+              enabled: true
+              size: 5Gi
+            additionalDataSources:
+              - name: Loki
+                type: loki
+                access: proxy
+                url: http://loki-gateway.monitoring.svc.cluster.local
+                isDefault: false
+          alertmanager:
+            alertmanagerSpec:
+              configSecret: "{{ 'marketsense-alertmanager' if slack_webhook_url | length > 0 else '' }}"
+          prometheus:
+            prometheusSpec:
+              retention: 3d
+              retentionSize: 5GB
+              additionalScrapeConfigs:
+                - job_name: marketsense-http
+                  metrics_path: /probe
+                  params:
+                    module: [http_2xx]
+                  static_configs:
+                    - targets:
+                        - "http://web.{{ namespace }}.svc.cluster.local/"
+                        - "http://api.{{ namespace }}.svc.cluster.local:3000/api/health"
+                        - "http://ai.{{ namespace }}.svc.cluster.local:8000/health"
+                  relabel_configs:
+                    - source_labels: [__address__]
+                      target_label: __param_target
+                    - source_labels: [__param_target]
+                      target_label: instance
+                    - target_label: __address__
+                      replacement: blackbox-exporter.monitoring.svc.cluster.local:9115
+              storageSpec:
+                volumeClaimTemplate:
+                  spec:
+                    accessModes: [ReadWriteOnce]
+                    resources:
+                      requests:
+                        storage: 8Gi
+
+    - name: Add Grafana Community chart repository
+      kubernetes.core.helm_repository:
+        name: grafana-community
+        repo_url: https://grafana-community.github.io/helm-charts
+
+    - name: Install Loki for centralized logs
+      kubernetes.core.helm:
+        name: loki
+        chart_ref: grafana-community/loki
+        chart_version: 7.5.0
+        release_namespace: monitoring
+        update_repo_cache: true
+        wait: true
+        timeout: 600s
+        values:
+          deploymentMode: SingleBinary
+          loki:
+            auth_enabled: false
+            commonConfig:
+              replication_factor: 1
+          singleBinary:
+            replicas: 1
+            persistence:
+              enabled: true
+              size: 8Gi
+          read:
+            replicas: 0
+          write:
+            replicas: 0
+          backend:
+            replicas: 0
+
+    - name: Add Grafana Alloy chart repository
+      kubernetes.core.helm_repository:
+        name: grafana
+        repo_url: https://grafana.github.io/helm-charts
+
+    - name: Install Grafana Alloy log collector
+      kubernetes.core.helm:
+        name: alloy
+        chart_ref: grafana/alloy
+        release_namespace: monitoring
+        update_repo_cache: true
+        wait: true
+        timeout: 600s
+        values:
+          controller:
+            type: daemonset
+          alloy:
+            configMap:
+              content: |
+                discovery.kubernetes "pods" { role = "pod" }
+                discovery.relabel "pod_logs" {
+                  targets = discovery.kubernetes.pods.targets
+                  rule {
+                    source_labels = ["__meta_kubernetes_namespace"]
+                    target_label = "namespace"
+                  }
+                  rule {
+                    source_labels = ["__meta_kubernetes_pod_name"]
+                    target_label = "pod"
+                  }
+                  rule {
+                    source_labels = ["__meta_kubernetes_pod_container_name"]
+                    target_label = "container"
+                  }
+                }
+                loki.source.kubernetes "pods" {
+                  targets = discovery.relabel.pod_logs.output
+                  forward_to = [loki.write.default.receiver]
+                }
+                loki.write "default" {
+                  endpoint { url = "http://loki-gateway.monitoring.svc.cluster.local/loki/api/v1/push" }
+                }
+
+    - name: Install or upgrade MarketSense chart
+      kubernetes.core.helm:
+        name: marketsense
+        chart_ref: "{{ playbook_dir }}/../../helm/marketsense"
+        release_namespace: "{{ namespace }}"
+        create_namespace: true
+        wait: true
+        atomic: true
+        timeout: 600s
+        values:
+          environment: "{{ environment }}"
+          imageTag: "{{ image_tag }}"
+          webOrigin: "{{ 'https://' ~ ingress_host if ingress_host | length > 0 else '*' }}"
+          images:
+            api: "{{ registry }}/{{ image_repo }}/api"
+            web: "{{ registry }}/{{ image_repo }}/web"
+            ai: "{{ registry }}/{{ image_repo }}/ai"
+          ingress:
+            enabled: true
+            host: "{{ ingress_host }}"
+
+    - name: Create application alert rules
+      kubernetes.core.k8s:
+        state: present
+        namespace: monitoring
+        definition:
+          apiVersion: monitoring.coreos.com/v1
+          kind: PrometheusRule
+          metadata:
+            name: marketsense-alerts
+            labels:
+              release: monitoring
+          spec:
+            groups:
+              - name: marketsense.availability
+                rules:
+                  - alert: MarketSensePodRestarting
+                    expr: increase(kube_pod_container_status_restarts_total{namespace="{{ namespace }}"}[15m]) > 2
+                    for: 2m
+                    labels: {severity: warning}
+                    annotations:
+                      summary: MarketSense container restarted repeatedly
+                  - alert: MarketSenseEndpointDown
+                    expr: probe_success{job="marketsense-http"} == 0
+                    for: 2m
+                    labels: {severity: critical}
+                    annotations:
+                      summary: A MarketSense HTTP endpoint is not responding
+                  - alert: MarketSenseSlowResponse
+                    expr: probe_duration_seconds{job="marketsense-http"} > 0.3
+                    for: 5m
+                    labels: {severity: warning}
+                    annotations:
+                      summary: A MarketSense endpoint response exceeds 300 milliseconds
+                  - alert: MarketSenseServerError
+                    expr: probe_http_status_code{job="marketsense-http"} >= 500
+                    for: 2m
+                    labels: {severity: critical}
+                    annotations:
+                      summary: A MarketSense endpoint returns an HTTP server error
+                  - alert: MarketSenseDeploymentUnavailable
+                    expr: kube_deployment_status_replicas_unavailable{namespace="{{ namespace }}"} > 0
+                    for: 2m
+                    labels: {severity: critical}
+                    annotations:
+                      summary: A MarketSense deployment has unavailable replicas
+                  - alert: MarketSenseNodeHighCPU
+                    expr: (100 - (avg by(instance) (rate(node_cpu_seconds_total{mode="idle"}[5m])) * 100)) > 85
+                    for: 5m
+                    labels: {severity: warning}
+                    annotations:
+                      summary: Kubernetes node CPU is above 85 percent
+
+    - name: Confirm application rollout
+      ansible.builtin.command:
+        argv:
+          - kubectl
+          - rollout
+          - status
+          - "deployment/{{ item }}"
+          - --namespace
+          - "{{ namespace }}"
+          - --timeout=5m
+      changed_when: false
+      loop: [api, ai, web]

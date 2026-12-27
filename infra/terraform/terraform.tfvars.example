@@ -1,0 +1,16 @@
+subscription_id = "00000000-0000-0000-0000-000000000000"
+environment     = "dev"
+location        = "francecentral"
+
+# Check Azure quota and cost for this VM size before applying.
+node_vm_size   = "Standard_D2as_v5"
+node_min_count = 1
+node_max_count = 2
+
+# For additional environments, use the shared registry created by the first environment.
+shared_acr_name                = ""
+shared_acr_resource_group_name = ""
+
+tags = {
+  owner = "student"
+}

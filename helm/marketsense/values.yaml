@@ -1,0 +1,16 @@
+environment: dev
+imageTag: latest
+webOrigin: "*"
+images:
+  api: ""
+  web: ""
+  ai: ""
+replicas:
+  api: 1
+  web: 1
+  ai: 1
+ingress:
+  enabled: true
+  host: ""
+database:
+  storage: 8Gi
