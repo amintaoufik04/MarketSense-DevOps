@@ -1,11 +1,12 @@
 FROM node:22-alpine AS build
 WORKDIR /workspace
-COPY package.json ./
+COPY package.json package-lock.json ./
 COPY apps/api/package.json ./apps/api/package.json
 COPY apps/web/package.json ./apps/web/package.json
-RUN npm install --workspace @marketsense/api
+RUN npm ci --workspace @marketsense/api
 COPY apps/api ./apps/api
 RUN npm run build --workspace @marketsense/api
+RUN npm prune --workspace @marketsense/api --omit=dev
 
 FROM node:22-alpine
 WORKDIR /app
