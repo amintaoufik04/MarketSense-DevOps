@@ -6,7 +6,7 @@ resource "random_string" "suffix" {
 
 locals {
   prefix = "${var.project}-${var.environment}-${random_string.suffix.result}"
-  tags   = merge(var.tags, {
+  tags = merge(var.tags, {
     project     = var.project
     environment = var.environment
     managed_by  = "terraform"

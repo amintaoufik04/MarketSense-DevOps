@@ -12,10 +12,23 @@ Le dépôt utilise GitHub et GitHub Actions, Docker/ACR, Terraform, Ansible, AKS
 
 ## Prérequis à installer localement
 
-1. Docker Desktop et WSL 2.
-2. Azure CLI, Terraform, `kubectl`, Helm et Python avec Ansible dans WSL.
+1. Docker Desktop.
+2. Azure CLI, Terraform, `kubectl` et Helm dans PowerShell. WSL/Ubuntu n'est pas nécessaire.
 3. Un abonnement Azure avec quota AKS dans la région choisie.
 4. Les droits Azure nécessaires pour créer les ressources, attribuer le rôle `AcrPull` et utiliser AKS.
+
+Dans PowerShell, tu peux installer les outils avec WinGet :
+
+```powershell
+winget install --exact --id Microsoft.AzureCLI
+winget install --exact --id Hashicorp.Terraform
+winget install --exact --id Kubernetes.kubectl
+winget install --exact --id Helm.Helm
+```
+
+Ferme puis rouvre PowerShell, et vérifie `az version`, `terraform version`, `kubectl version --client` et `helm version --short`. Si WinGet n'est pas disponible, utilise l'installateur MSI Azure CLI et les procédures Windows officielles pour les autres outils.
+
+Ansible n'a pas besoin d'être installé sur ton PC pour le parcours prévu : le workflow GitHub Actions l'installe sur son runner Linux et lance le déploiement. La collection `kubernetes.core` est épinglée à la version 6.6.0 pour prendre en charge le Helm 4 du projet. Lancer manuellement le playbook depuis Windows demanderait WSL ou un conteneur Linux.
 
 La création d'AKS, d'ACR, du répartiteur de charge public et des disques persistants peut entraîner des frais. Vérifier le prix dans la région et le quota de VM avant `terraform apply`. Pour arrêter les coûts après la démonstration, exécuter `terraform destroy` dans chaque espace de travail après avoir sauvegardé les données voulues.
 
@@ -34,19 +47,19 @@ L'application est accessible sur `http://localhost:5173`. Les variables API opti
 
 Le backend Azure Blob doit être créé une fois avant le premier `terraform init`. Choisir un nom de compte de stockage unique, créer un groupe de ressources dédié et un conteneur `tfstate`, attribuer au compte Azure qui exécute Terraform le rôle `Storage Blob Data Contributor`, puis copier `infra/terraform/backend.hcl.example` vers `infra/terraform/backend.hcl` et remplacer le nom d'exemple. Le fichier local `backend.hcl` est ignoré par Git. Après `terraform init`, versionner le fichier `.terraform.lock.hcl` généré afin de fixer les versions des fournisseurs Terraform.
 
-Dans WSL, à la racine du dépôt :
+Dans PowerShell, à la racine du dépôt :
 
-```bash
+```powershell
+Set-Location C:\Users\HP\Desktop\MarketSense-DevOps\infra\terraform
+Copy-Item terraform.tfvars.example terraform.tfvars
+Copy-Item backend.hcl.example backend.hcl
 az login
 az account set --subscription <ID_ABONNEMENT>
-cd infra/terraform
-cp terraform.tfvars.example terraform.tfvars
-cp backend.hcl.example backend.hcl
 ```
 
 Remplacer les valeurs d'exemple, vérifier le coût, puis créer l'environnement de staging :
 
-```bash
+```powershell
 terraform init -backend-config=backend.hcl
 terraform workspace new staging
 terraform plan -var-file=terraform.tfvars
@@ -57,7 +70,7 @@ Pour le premier environnement, laisser `shared_acr_name` vide : Terraform crée 
 
 Une fois les noms de cluster, groupe de ressources et registre obtenus :
 
-```bash
+```powershell
 terraform output
 az aks get-credentials --resource-group <GROUPE_AZURE> --name <CLUSTER_AKS> --admin
 ```
