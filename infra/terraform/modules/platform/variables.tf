@@ -14,6 +14,10 @@ variable "node_vm_size" {
   type = string
 }
 
+variable "ssh_public_key" {
+  type = string
+}
+
 variable "node_min_count" {
   type = number
 }

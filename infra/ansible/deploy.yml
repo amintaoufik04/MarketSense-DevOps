@@ -1,5 +1,5 @@
 ---
-- name: Deploy MarketSense and monitoring to AKS
+- name: Deploy MarketSense and monitoring to K3s
   hosts: localhost
   connection: local
   gather_facts: false

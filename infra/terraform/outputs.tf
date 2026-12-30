@@ -2,8 +2,20 @@ output "resource_group_name" {
   value = module.platform.resource_group_name
 }
 
-output "aks_name" {
-  value = module.platform.aks_name
+output "k3s_vm_name" {
+  value = module.platform.k3s_vm_name
+}
+
+output "k3s_public_ip" {
+  value = module.platform.k3s_public_ip
+}
+
+output "k3s_fqdn" {
+  value = module.platform.k3s_fqdn
+}
+
+output "k3s_nsg_name" {
+  value = module.platform.k3s_nsg_name
 }
 
 output "acr_name" {

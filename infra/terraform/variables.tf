@@ -25,21 +25,31 @@ variable "location" {
 }
 
 variable "node_vm_size" {
-  description = "AKS system node size. Check regional quota and pricing before applying."
+  description = "Azure VM size for the self-managed K3s node. Check quota and pricing before applying."
   type        = string
-  default     = "Standard_D2as_v5"
+  default     = "Standard_D2s_v3"
 }
 
 variable "node_min_count" {
-  description = "Minimum autoscaled AKS system pool size."
+  description = "Unused by the single-node K3s VM; retained for compatibility with existing tfvars files."
   type        = number
   default     = 1
 }
 
 variable "node_max_count" {
-  description = "Maximum autoscaled AKS system pool size."
+  description = "Unused by the single-node K3s VM; retained for compatibility with existing tfvars files."
   type        = number
   default     = 2
+}
+
+variable "ssh_public_key" {
+  description = "OpenSSH public key installed for azureuser on the K3s VM."
+  type        = string
+
+  validation {
+    condition     = startswith(var.ssh_public_key, "ssh-ed25519 ") || startswith(var.ssh_public_key, "ssh-rsa ")
+    error_message = "ssh_public_key must contain an OpenSSH ssh-ed25519 or ssh-rsa public key."
+  }
 }
 
 variable "shared_acr_name" {

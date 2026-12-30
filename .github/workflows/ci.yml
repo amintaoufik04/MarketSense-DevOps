@@ -153,12 +153,20 @@ jobs:
   deploy:
     name: Deploy to ${{ github.ref_name == 'main' && 'production' || 'staging' }}
     needs: images
-    if: (github.event_name == 'push' || github.event_name == 'workflow_dispatch') && (github.ref_name == 'main' || github.ref_name == 'develop') && vars.ACR_LOGIN_SERVER != ''
+    if: (github.event_name == 'push' || github.event_name == 'workflow_dispatch') && (github.ref_name == 'main' || github.ref_name == 'develop') && vars.ACR_LOGIN_SERVER != '' && vars.K3S_VM_NAME != ''
     runs-on: ubuntu-latest
     environment: ${{ github.ref_name == 'main' && 'production' || 'staging' }}
     permissions:
       contents: read
       id-token: write
+    env:
+      ACR_NAME: ${{ vars.ACR_NAME }}
+      ACR_LOGIN_SERVER: ${{ vars.ACR_LOGIN_SERVER }}
+      K3S_RESOURCE_GROUP: ${{ vars.K3S_RESOURCE_GROUP }}
+      K3S_VM_NAME: ${{ vars.K3S_VM_NAME }}
+      K3S_PUBLIC_IP: ${{ vars.K3S_PUBLIC_IP }}
+      K3S_NSG_NAME: ${{ vars.K3S_NSG_NAME }}
+      K3S_SSH_PRIVATE_KEY: ${{ secrets.K3S_SSH_PRIVATE_KEY }}
     steps:
       - uses: actions/checkout@v6
       - uses: azure/login@v2
@@ -166,21 +174,66 @@ jobs:
           client-id: ${{ secrets.AZURE_CLIENT_ID }}
           tenant-id: ${{ secrets.AZURE_TENANT_ID }}
           subscription-id: ${{ secrets.AZURE_SUBSCRIPTION_ID }}
-      - name: Connect to AKS
-        run: az aks get-credentials --resource-group "${{ vars.AKS_RESOURCE_GROUP }}" --name "${{ vars.AKS_NAME }}" --admin --overwrite-existing
+      - name: Normalize image repository name
+        id: repository
+        run: echo "name=${GITHUB_REPOSITORY,,}" >> "$GITHUB_OUTPUT"
+      - name: Sign in to ACR and pull the release images
+        env:
+          IMAGE_REPO: ${{ steps.repository.outputs.name }}
+        run: |
+          az acr login --name "$ACR_NAME"
+          for service in api web ai; do
+            docker pull "$ACR_LOGIN_SERVER/$IMAGE_REPO/$service:ci-$GITHUB_SHA"
+          done
+          docker save -o "$RUNNER_TEMP/marketsense-images.tar" \
+            "$ACR_LOGIN_SERVER/$IMAGE_REPO/api:ci-$GITHUB_SHA" \
+            "$ACR_LOGIN_SERVER/$IMAGE_REPO/web:ci-$GITHUB_SHA" \
+            "$ACR_LOGIN_SERVER/$IMAGE_REPO/ai:ci-$GITHUB_SHA"
+      - name: Open temporary SSH access from this runner
+        run: |
+          RUNNER_IP="$(curl --fail --silent https://api.ipify.org)"
+          PRIORITY=$((2000 + GITHUB_RUN_NUMBER % 1800))
+          az network nsg rule create \
+            --resource-group "$K3S_RESOURCE_GROUP" \
+            --nsg-name "$K3S_NSG_NAME" \
+            --name "github-actions-$GITHUB_RUN_ID" \
+            --priority "$PRIORITY" \
+            --direction Inbound --access Allow --protocol Tcp \
+            --source-address-prefixes "$RUNNER_IP/32" \
+            --source-port-ranges '*' \
+            --destination-address-prefixes '*' \
+            --destination-port-ranges 22 >/dev/null
+      - name: Import images and connect to K3s
+        run: |
+          install -m 600 /dev/null "$RUNNER_TEMP/k3s_key"
+          printf '%s\n' "$K3S_SSH_PRIVATE_KEY" > "$RUNNER_TEMP/k3s_key"
+          for attempt in {1..60}; do
+            if ssh -i "$RUNNER_TEMP/k3s_key" -o StrictHostKeyChecking=no -o UserKnownHostsFile=/dev/null -o ConnectTimeout=10 \
+              "azureuser@$K3S_PUBLIC_IP" 'sudo test -s /etc/rancher/k3s/k3s.yaml'; then
+              break
+            fi
+            sleep 10
+          done
+          ssh -i "$RUNNER_TEMP/k3s_key" -o StrictHostKeyChecking=no -o UserKnownHostsFile=/dev/null \
+            "azureuser@$K3S_PUBLIC_IP" 'sudo k3s ctr images import /dev/stdin' \
+            < "$RUNNER_TEMP/marketsense-images.tar"
+          ssh -i "$RUNNER_TEMP/k3s_key" -o StrictHostKeyChecking=no -o UserKnownHostsFile=/dev/null \
+            -f -N -L 127.0.0.1:6443:127.0.0.1:6443 "azureuser@$K3S_PUBLIC_IP"
+          ssh -i "$RUNNER_TEMP/k3s_key" -o StrictHostKeyChecking=no -o UserKnownHostsFile=/dev/null \
+            "azureuser@$K3S_PUBLIC_IP" 'sudo cat /etc/rancher/k3s/k3s.yaml' > "$RUNNER_TEMP/k3s.yaml"
+          chmod 600 "$RUNNER_TEMP/k3s.yaml"
       - uses: actions/setup-python@v5
         with:
           python-version: '3.12'
+      - uses: azure/setup-helm@v4
+        with:
+          version: v4.3.3
       - name: Install Ansible and Kubernetes collection
         run: |
           python -m pip install 'ansible-core==2.19.4' 'kubernetes==32.0.1'
           ansible-galaxy collection install -r infra/ansible/requirements.yml
-      - name: Normalize image repository name
-        id: repository
-        run: echo "name=${GITHUB_REPOSITORY,,}" >> "$GITHUB_OUTPUT"
       - name: Deploy environment
         env:
-          ACR_LOGIN_SERVER: ${{ vars.ACR_LOGIN_SERVER }}
           IMAGE_REPO: ${{ steps.repository.outputs.name }}
           PG_PASSWORD: ${{ secrets.PG_PASSWORD }}
           JWT_SECRET: ${{ secrets.JWT_SECRET }}
@@ -190,4 +243,13 @@ jobs:
           INGRESS_HOST: ${{ vars.INGRESS_HOST }}
           CERT_MANAGER_EMAIL: ${{ vars.CERT_MANAGER_EMAIL }}
           SLACK_WEBHOOK_URL: ${{ secrets.SLACK_WEBHOOK_URL }}
+          KUBECONFIG: ${{ runner.temp }}/k3s.yaml
         run: ansible-playbook -i localhost, infra/ansible/deploy.yml -e "environment=${{ github.ref_name == 'main' && 'prod' || 'staging' }} image_tag=ci-${GITHUB_SHA}"
+      - name: Close temporary SSH access
+        if: always()
+        continue-on-error: true
+        run: |
+          az network nsg rule delete \
+            --resource-group "$K3S_RESOURCE_GROUP" \
+            --nsg-name "$K3S_NSG_NAME" \
+            --name "github-actions-$GITHUB_RUN_ID"
